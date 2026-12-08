@@ -6,7 +6,6 @@
   const TARGET = 3000;
   const MIN_MATCH = 3;
 
-  // Icon art: Twemoji (CC BY 4.0), plus a gold-ingot icon drawn in the same flat style.
   const GEMS = [
     { name: "Diamond",  a: "#b3e7ff", b: "#2f7fe0", icon: "assets/icons/diamond.svg" },
     { name: "Gold",     a: "#ffedb8", b: "#d18a00", icon: "assets/icons/gold-bars.svg" },
@@ -36,13 +35,14 @@
   const ovText = document.getElementById("ovText");
   const ovStats = document.getElementById("ovStats");
   const ovBtn = document.getElementById("ovBtn");
+  const undoBtn = document.getElementById("undo");
   const restartBtn = document.getElementById("restart");
   const muteBtn = document.getElementById("mute");
 
   document.getElementById("target").textContent = TARGET.toLocaleString();
 
-  let board = [];        // board[r][c] = tile | null
-  let tiles = [];        // all live tiles (including ones fading out)
+  let board = [];
+  let tiles = [];
   let particles = [];
   let effects = [];
   let score = 0;
@@ -55,12 +55,12 @@
   let started = false;
   let hintPair = null;
   let idleTimer = 0;
+  let undoState = null;
+  let moveStreak = 0;
   let uid = 1;
 
   let W = 0, H = 0, cell = 0, offX = 0, offY = 0, boardPx = 0;
   let lastFrame = performance.now();
-
-  /* ---------------- sound ---------------- */
 
   let audioCtx = null;
   let muted = false;
@@ -165,8 +165,6 @@
   const randType = () => Math.floor(Math.random() * GEMS.length);
   const inBounds = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS;
 
-  /* ---------------- layout ---------------- */
-
   function layout() {
     const rect = wrap.getBoundingClientRect();
     const size = Math.max(240, Math.min(rect.width, rect.height || rect.width));
@@ -193,8 +191,6 @@
     t.ty = offY + t.r * cell + cell / 2;
   }
 
-  /* ---------------- tiles ---------------- */
-
   function newTile(type, r, c) {
     const t = { id: uid++, type, r, c, x: 0, y: 0, tx: 0, ty: 0, scale: 1, alpha: 1, dying: false, dieT: 0, spawning: false, special: null };
     placeTile(t);
@@ -211,7 +207,6 @@
 
   function spawnInitial() {
     clearAll();
-    // Create the 49 tiles once; only their types get re-rolled.
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
         const t = newTile(0, r, c);
@@ -219,9 +214,6 @@
         tiles.push(t);
       }
     }
-    // Fill types cell-by-cell, forbidding the type that would complete a
-    // 3-in-a-row with the two previous cells (guarantees no initial matches).
-    // Retry the whole fill until the board has at least one possible move.
     for (let attempt = 0; attempt < 200; attempt++) {
       for (let r = 0; r < ROWS; r++) {
         for (let c = 0; c < COLS; c++) {
@@ -236,8 +228,6 @@
       if (hasPossibleMove()) return;
     }
   }
-
-  /* ---------------- match logic ---------------- */
 
   function findMatches() {
     const out = new Set();
@@ -391,8 +381,6 @@
     await wait(240);
   }
 
-  /* ---------------- gameplay ---------------- */
-
   async function trySwap(a, b) {
     if (busy || ended || !a || !b) return;
     hintPair = null;
@@ -413,9 +401,14 @@
       swapCells(a, b);
       placeTile(a); placeTile(b);
       await wait(165);
+      moveStreak = 0;
+      updateHud();
       busy = false;
       return;
     }
+
+    const snapGrid = board.map((row) => row.map((t) => (t ? { type: t.type, special: t.special } : null)));
+    undoState = { grid: snapGrid, score, movesLeft };
 
     movesLeft--;
     updateHud();
@@ -425,8 +418,34 @@
     await resolve(1, { activated });
     if (!hasPossibleMove()) await reshuffle();
 
+    moveStreak++;
     busy = false;
     checkEnd();
+  }
+
+  function undo() {
+    if (!undoState || busy || ended || !started) return;
+    const snap = undoState;
+    undoState = null;
+    score = snap.score;
+    movesLeft = snap.movesLeft;
+    clearAll();
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const cell = snap.grid[r][c];
+        if (!cell) continue;
+        const t = newTile(cell.type, r, c);
+        t.special = cell.special;
+        board[r][c] = t;
+        tiles.push(t);
+      }
+    }
+    selected = null;
+    hintPair = null;
+    idleTimer = 0;
+    moveStreak = 0;
+    updateHud();
+    flashBanner("Undo");
   }
 
   function swapCells(a, b) {
@@ -442,7 +461,6 @@
     const activatedIn = opts.activated || [];
     if (!matches.size && !activatedIn.length) return;
 
-    // Expand the clear set, chaining any activated specials.
     const cleared = new Set(matches);
     const queue = [];
     for (const t of activatedIn) if (t && t.special) queue.push(t);
@@ -477,7 +495,6 @@
       }
     }
 
-    // Promote 4/5-in-a-line matches into specials (one per run, prefer intersection).
     const runs = findMatchRuns();
     const runCount = new Map();
     for (const run of runs) for (const t of run.tiles) runCount.set(t, (runCount.get(t) || 0) + 1);
@@ -495,7 +512,8 @@
       cleared.delete(candidate);
     }
 
-    const gained = cleared.size * 60 * combo;
+    const streakMul = 1 + 0.08 * Math.max(0, moveStreak);
+    const gained = Math.round(cleared.size * 60 * combo * streakMul);
     score += gained;
     updateHud();
     playClearPops(cleared.size, combo);
@@ -510,7 +528,6 @@
     await wait(200);
     tiles = tiles.filter((t) => !t.dying);
 
-    // Gravity, then refill from above.
     for (let c = 0; c < COLS; c++) {
       let write = ROWS - 1;
       for (let r = ROWS - 1; r >= 0; r--) {
@@ -582,7 +599,10 @@
     movesEl.textContent = movesLeft;
     movesBox.classList.toggle("low", movesLeft <= 5);
     progressEl.style.width = Math.min(100, (score / TARGET) * 100) + "%";
-    if (hintEl) hintEl.innerHTML = "Best: <b>" + best.toLocaleString() + "</b> · Drag or tap two neighbouring gems to swap. Line up <b>3+</b> to clear them.";
+    if (hintEl) {
+      const streak = moveStreak > 1 ? " · Streak x" + moveStreak : "";
+      hintEl.innerHTML = "Best: <b>" + best.toLocaleString() + "</b>" + streak + " · Drag or tap two neighbouring gems to swap. Line up <b>3+</b> to clear them.";
+    }
   }
 
   let bannerTimer = 0;
@@ -592,8 +612,6 @@
     clearTimeout(bannerTimer);
     bannerTimer = setTimeout(() => banner.classList.remove("on"), 1100);
   }
-
-  /* ---------------- particles ---------------- */
 
   function burst(t) {
     const g = GEMS[t.type];
@@ -612,8 +630,6 @@
     }
   }
 
-  /* ---------------- rendering ---------------- */
-
   function roundRect(c, x, y, w, h, r) {
     const rr = Math.min(r, w / 2, h / 2);
     c.beginPath();
@@ -625,11 +641,9 @@
     c.closePath();
   }
 
-
   function draw() {
     ctx.clearRect(0, 0, W, H);
 
-    // board plate
     roundRect(ctx, offX - 7, offY - 7, boardPx + 14, boardPx + 14, 20);
     ctx.fillStyle = "rgba(255,255,255,0.045)";
     ctx.fill();
@@ -637,7 +651,6 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // cells
     const pad = cell * 0.075;
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
@@ -647,7 +660,6 @@
       }
     }
 
-    // hint ring (pulses a legal move after idle)
     if (hintPair && !busy && !selected) {
       const pulse = 0.5 + Math.sin(performance.now() / 300) * 0.5;
       for (const t of [hintPair.a, hintPair.b]) {
@@ -663,7 +675,6 @@
       }
     }
 
-    // selection ring
     if (selected && !busy) {
       const t = selected;
       const pulse = 1 + Math.sin(performance.now() / 220) * 0.03;
@@ -677,7 +688,6 @@
       ctx.restore();
     }
 
-    // tiles
     for (const t of tiles) {
       const size = cell * 0.94 * t.scale;
       if (size <= 1 || t.alpha <= 0.01) continue;
@@ -686,7 +696,6 @@
       ctx.save();
       ctx.globalAlpha = t.alpha;
 
-      // soft colour halo so each icon pops against the dark board
       const halo = ctx.createRadialGradient(t.x, t.y, size * 0.12, t.x, t.y, size * 0.6);
       halo.addColorStop(0, gem.b + "4d");
       halo.addColorStop(1, gem.b + "00");
@@ -695,7 +704,6 @@
       ctx.arc(t.x, t.y, size * 0.6, 0, Math.PI * 2);
       ctx.fill();
 
-      // contact shadow
       ctx.beginPath();
       ctx.ellipse(t.x, t.y + size * 0.40, size * 0.28, size * 0.09, 0, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(0,0,0,0.28)";
@@ -704,7 +712,6 @@
       if (img.complete && img.naturalWidth) {
         ctx.drawImage(img, t.x - size / 2, t.y - size / 2, size, size);
       } else {
-        // placeholder while the icon loads
         const fg = ctx.createLinearGradient(t.x, t.y - size / 2, t.x, t.y + size / 2);
         fg.addColorStop(0, gem.a);
         fg.addColorStop(1, gem.b);
@@ -714,7 +721,6 @@
         ctx.fill();
       }
 
-      // special-gem overlay
       if (t.special === "H" || t.special === "V") {
         ctx.strokeStyle = "rgba(255,255,255,0.9)";
         ctx.lineWidth = 2.2;
@@ -754,7 +760,6 @@
       ctx.restore();
     }
 
-    // effects
     for (const e of effects) {
       const t = Math.min(1, (performance.now() - e.t0) / e.dur);
       ctx.save();
@@ -795,7 +800,6 @@
       ctx.restore();
     }
 
-    // particles
     for (const p of particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.max);
       ctx.fillStyle = p.color;
@@ -843,8 +847,6 @@
     draw();
     requestAnimationFrame(frame);
   }
-
-  /* ---------------- input ---------------- */
 
   function cellAt(ev) {
     const rect = canvas.getBoundingClientRect();
@@ -908,8 +910,6 @@
   canvas.addEventListener("pointerup", release);
   canvas.addEventListener("pointercancel", release);
 
-  /* ---------------- flow ---------------- */
-
   function start() {
     score = 0;
     movesLeft = MOVES_START;
@@ -920,6 +920,8 @@
     particles = [];
     hintPair = null;
     idleTimer = 0;
+    undoState = null;
+    moveStreak = 0;
     ovStats.innerHTML = "";
     overlay.classList.add("hidden");
     updateHud();
@@ -929,6 +931,11 @@
     flashBanner("Match 3 or more!");
   }
 
+  undoBtn.addEventListener("click", () => {
+    if (busy) return;
+    ensureAudio();
+    undo();
+  });
   ovBtn.addEventListener("click", () => { ensureAudio(); start(); });
   restartBtn.addEventListener("click", () => {
     if (busy) return;
