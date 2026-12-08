@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="gb-face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f9cc4d"/>
+      <stop offset="1" stop-color="#d38c0c"/>
+    </linearGradient>
+    <linearGradient id="gb-top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff2b4"/>
+      <stop offset="1" stop-color="#ffd562"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#a86a00" stroke-opacity=".35" stroke-width=".7" stroke-linejoin="round">
+    <!-- back ingot -->
+    <polygon points="11,15 25,15 29,19.5 15,19.5" fill="url(#gb-top)"/>
+    <polygon points="15,19.5 29,19.5 29,24 15,24" fill="url(#gb-face)"/>
+    <polygon points="11,15 15,19.5 15,24 11,19.5" fill="#c98209"/>
+    <!-- front ingot -->
+    <polygon points="4,22 18,22 22,26.5 8,26.5" fill="url(#gb-top)"/>
+    <polygon points="8,26.5 22,26.5 22,31 8,31" fill="url(#gb-face)"/>
+    <polygon points="4,22 8,26.5 8,31 4,26.5" fill="#c98209"/>
+  </g>
+  <polygon points="6,23 16.5,23 17.5,24 7,24" fill="#fff6cf" fill-opacity=".75"/>
+  <polygon points="12.6,16 23,16 23.8,17 13.4,17" fill="#fff6cf" fill-opacity=".6"/>
+</svg>
