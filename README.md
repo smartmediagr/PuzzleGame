@@ -1,7 +1,10 @@
 # Gem Cascade
 
 A small, self-contained **match-3 puzzle game** that runs entirely in the browser.
-No build step, no dependencies — just open `index.html`.
+No build step, no npm install — but it does need its JavaScript and the `assets/icons/`
+folder to be present and served together with `index.html` for it to work correctly
+and autonomously. A modern browser with JavaScript, Canvas and WebAudio enabled
+is required.
 
 Play it live: <https://smartmediagr.github.io/PuzzleGame/>
 
@@ -16,6 +19,17 @@ Play it live: <https://smartmediagr.github.io/PuzzleGame/>
   - Specials chain-react when one triggers another
 - Subtle WebAudio sound effects (pops, whoosh, fanfare) + mute toggle (state saved)
 - High-quality gem icons (Twemoji, CC BY 4.0, plus a hand-drawn gold-bars icon)
+
+## Requirements
+
+- A modern browser (Chrome, Firefox, Safari, Edge) with **JavaScript enabled**.
+- The `assets/icons/` directory must sit next to `index.html` — the gem icons are
+  loaded via relative paths and the game references them at runtime.
+- Canvas and WebAudio support (used for rendering and sound).
+- On first load the icons are fetched asynchronously, so the board may briefly
+  show plain fallback shapes until they arrive; this is expected and resolves
+  within a frame or two. If icons never appear, check that the `assets/` folder
+  was copied along with `index.html`.
 
 ## Run locally
 
