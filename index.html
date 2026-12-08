@@ -115,8 +115,6 @@
   }
   .btn:hover{filter:brightness(1.06)}
   .btn:active{transform:scale(.97)}
-  .legend{display:flex; gap:10px; align-items:center; justify-content:center; color:var(--muted); font-size:11.5px}
-  .legend em{font-style:normal; color:#cdd8f7}
 </style>
 </head>
 <body>
@@ -139,7 +137,6 @@
   <div class="board-wrap">
     <canvas id="board"></canvas>
     <div class="banner" id="banner"></div>
-    <div class="legend" id="legend" style="display:none"></div>
   </div>
 
   <p class="hint">Drag or tap two neighbouring gems to swap. Line up <b>3+</b> to clear them.</p>
@@ -164,7 +161,6 @@
   const TARGET = 3000;
   const MIN_MATCH = 3;
 
-  // Icon art: Twemoji (CC BY 4.0), plus a gold-ingot icon drawn in the same flat style.
   const GEMS = [
     { name: "Diamond",  a: "#b3e7ff", b: "#2f7fe0", icon: "assets/icons/diamond.svg" },
     { name: "Gold",     a: "#ffedb8", b: "#d18a00", icon: "assets/icons/gold-bars.svg" },
@@ -366,15 +362,23 @@
     clearAll();
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
-        const t = newTile(randType(), r, c);
+        const t = newTile(0, r, c);
         board[r][c] = t;
         tiles.push(t);
       }
     }
-    // Re-roll only the gem types until the board opens with no free matches.
-    for (let guard = 0; guard < 200; guard++) {
-      if (!findMatches().size && hasPossibleMove()) break;
-      for (const t of tiles) t.type = randType();
+    for (let attempt = 0; attempt < 200; attempt++) {
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const forbidden = new Set();
+          if (c >= 2 && board[r][c - 1].type === board[r][c - 2].type) forbidden.add(board[r][c - 1].type);
+          if (r >= 2 && board[r - 1][c].type === board[r - 2][c].type) forbidden.add(board[r - 1][c].type);
+          let type;
+          do { type = randType(); } while (forbidden.has(type));
+          board[r][c].type = type;
+        }
+      }
+      if (hasPossibleMove()) return;
     }
   }
 
@@ -555,71 +559,65 @@
     b.r = ar; b.c = ac;
   }
 
-  async function resolve(combo, opts) {
-    opts = opts || {};
-    const activatedIn = opts.activated || [];
+  async function resolve(combo, opts = {}) {
     const matches = findMatches();
+    const activatedIn = opts.activated || [];
     if (!matches.size && !activatedIn.length) return;
 
-    // collect cleared tiles, activating any specials (with chaining)
     const cleared = new Set(matches);
-    const queue = [...activatedIn];
+    const queue = [];
+    for (const t of activatedIn) if (t && t.special) queue.push(t);
     for (const t of matches) if (t.special) queue.push(t);
     const processed = new Set();
+
     while (queue.length) {
       const sp = queue.shift();
       if (!sp || processed.has(sp)) continue;
       processed.add(sp);
       cleared.add(sp);
-      let effect = [];
-      if (sp.special === "H") for (let c = 0; c < COLS; c++) if (board[sp.r][c]) effect.push(board[sp.r][c]);
-      else if (sp.special === "V") for (let r = 0; r < ROWS; r++) if (board[r][sp.c]) effect.push(board[r][sp.c]);
-      else if (sp.special === "B") for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = sp.r + dr, cc = sp.c + dc; if (inBounds(rr, cc) && board[rr][cc]) effect.push(board[rr][cc]); }
-      for (const t of effect) {
+
+      const affected = [];
+      if (sp.special === "H") {
+        for (let c = 0; c < COLS; c++) if (board[sp.r][c]) affected.push(board[sp.r][c]);
+        effects.push({ type: "line", orient: "H", r: sp.r, t0: performance.now(), dur: 420, color: GEMS[sp.type].a });
+      } else if (sp.special === "V") {
+        for (let r = 0; r < ROWS; r++) if (board[r][sp.c]) affected.push(board[r][sp.c]);
+        effects.push({ type: "line", orient: "V", c: sp.c, t0: performance.now(), dur: 420, color: GEMS[sp.type].a });
+      } else if (sp.special === "B") {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const rr = sp.r + dr, cc = sp.c + dc;
+            if (inBounds(rr, cc) && board[rr][cc]) affected.push(board[rr][cc]);
+          }
+        }
+        effects.push({ type: "bomb", x: sp.x, y: sp.y, t0: performance.now(), dur: 520 });
+      }
+      for (const t of affected) {
         cleared.add(t);
         if (t.special && !processed.has(t)) queue.push(t);
       }
-      if (sp.special === "H") effects.push({ type: "line", orient: "H", r: sp.r, t0: performance.now(), dur: 420, color: GEMS[sp.type].a });
-      else if (sp.special === "V") effects.push({ type: "line", orient: "V", c: sp.c, t0: performance.now(), dur: 420, color: GEMS[sp.type].a });
-      else if (sp.special === "B") effects.push({ type: "bomb", x: sp.x, y: sp.y, t0: performance.now(), dur: 520 });
     }
 
-    // special creation from normal matches (4 in a line -> line-clearer, 5+ -> bomb)
     const runs = findMatchRuns();
-    const tileRunCount = new Map();
-    for (const run of runs) for (const t of run.tiles) tileRunCount.set(t, (tileRunCount.get(t) || 0) + 1);
-    const assign = new Map();
-    const claimed = new Set();
-    const sortedRuns = [...runs].sort((a, b) => b.len - a.len);
-    for (const run of sortedRuns) {
+    const runCount = new Map();
+    for (const run of runs) for (const t of run.tiles) runCount.set(t, (runCount.get(t) || 0) + 1);
+    const promoted = new Set();
+    for (const run of [...runs].sort((a, b) => b.len - a.len)) {
       if (run.len < 4) continue;
-      let candidate = null;
-      for (const t of run.tiles) {
-        if (tileRunCount.get(t) > 1 && !claimed.has(t) && !t.special) { candidate = t; break; }
-      }
-      if (!candidate) {
-        const mid = run.tiles[Math.floor(run.tiles.length / 2)];
-        if (!claimed.has(mid) && !mid.special) candidate = mid;
-        else candidate = run.tiles.find((t) => !claimed.has(t) && !t.special);
-      }
-      if (!candidate) candidate = run.tiles[Math.floor(run.tiles.length / 2)];
-      if (!candidate || claimed.has(candidate)) continue;
-      let type;
-      if (tileRunCount.get(candidate) > 1) type = "B";
-      else if (run.len >= 5) type = "B";
-      else type = run.orient === "H" ? "H" : "V";
-      assign.set(candidate, type);
-      claimed.add(candidate);
-    }
-    for (const [tile, type] of assign) {
-      cleared.delete(tile);
-      tile.special = type;
+      const candidate =
+        run.tiles.find((t) => runCount.get(t) > 1 && !promoted.has(t) && !t.special) ||
+        run.tiles.find((t, i) => i === Math.floor(run.tiles.length / 2) && !promoted.has(t) && !t.special) ||
+        run.tiles.find((t) => !promoted.has(t) && !t.special);
+      if (!candidate) continue;
+      const special = runCount.get(candidate) > 1 || run.len >= 5 ? "B" : (run.orient === "H" ? "H" : "V");
+      candidate.special = special;
+      promoted.add(candidate);
+      cleared.delete(candidate);
     }
 
     const gained = cleared.size * 60 * combo;
     score += gained;
     updateHud();
-
     playClearPops(cleared.size, combo);
     for (const t of cleared) {
       board[t.r][t.c] = null;
@@ -632,7 +630,6 @@
     await wait(200);
     tiles = tiles.filter((t) => !t.dying);
 
-    // gravity + refill
     for (let c = 0; c < COLS; c++) {
       let write = ROWS - 1;
       for (let r = ROWS - 1; r >= 0; r--) {
@@ -644,17 +641,14 @@
         placeTile(t);
         write--;
       }
-      let above = 0;
-      for (let r = write; r >= 0; r--) {
+      for (let r = write, above = 0; r >= 0; r--, above++) {
         const t = newTile(randType(), r, c);
-        t.special = null;
         t.x = t.tx;
         t.y = offY - cell * (0.8 + above);
         t.spawning = true;
         setTimeout(() => { t.spawning = false; }, 400);
         board[r][c] = t;
         tiles.push(t);
-        above++;
       }
     }
 
@@ -748,7 +742,6 @@
   function draw() {
     ctx.clearRect(0, 0, W, H);
 
-    // board plate
     roundRect(ctx, offX - 7, offY - 7, boardPx + 14, boardPx + 14, 20);
     ctx.fillStyle = "rgba(255,255,255,0.045)";
     ctx.fill();
@@ -756,7 +749,6 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // cells
     const pad = cell * 0.075;
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
@@ -766,7 +758,6 @@
       }
     }
 
-    // selection ring
     if (selected && !busy) {
       const t = selected;
       const pulse = 1 + Math.sin(performance.now() / 220) * 0.03;
@@ -780,7 +771,6 @@
       ctx.restore();
     }
 
-    // tiles
     for (const t of tiles) {
       const size = cell * 0.94 * t.scale;
       if (size <= 1 || t.alpha <= 0.01) continue;
@@ -789,7 +779,6 @@
       ctx.save();
       ctx.globalAlpha = t.alpha;
 
-      // soft colour halo so each icon pops against the dark board
       const halo = ctx.createRadialGradient(t.x, t.y, size * 0.12, t.x, t.y, size * 0.6);
       halo.addColorStop(0, gem.b + "4d");
       halo.addColorStop(1, gem.b + "00");
@@ -798,7 +787,6 @@
       ctx.arc(t.x, t.y, size * 0.6, 0, Math.PI * 2);
       ctx.fill();
 
-      // contact shadow
       ctx.beginPath();
       ctx.ellipse(t.x, t.y + size * 0.40, size * 0.28, size * 0.09, 0, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(0,0,0,0.28)";
@@ -807,7 +795,6 @@
       if (img.complete && img.naturalWidth) {
         ctx.drawImage(img, t.x - size / 2, t.y - size / 2, size, size);
       } else {
-        // placeholder while the icon loads
         const fg = ctx.createLinearGradient(t.x, t.y - size / 2, t.x, t.y + size / 2);
         fg.addColorStop(0, gem.a);
         fg.addColorStop(1, gem.b);
@@ -817,7 +804,6 @@
         ctx.fill();
       }
 
-      // special-gem overlay
       if (t.special === "H" || t.special === "V") {
         ctx.strokeStyle = "rgba(255,255,255,0.9)";
         ctx.lineWidth = 2.2;
@@ -857,7 +843,6 @@
       ctx.restore();
     }
 
-    // effects
     for (const e of effects) {
       const t = Math.min(1, (performance.now() - e.t0) / e.dur);
       ctx.save();
@@ -869,18 +854,16 @@
         ctx.shadowBlur = 20;
         if (e.orient === "H") {
           const y = offY + e.r * cell + cell / 2;
-          const x0 = offX, x1 = offX + boardPx;
-          const sweep = x0 + (x1 - x0) * t;
+          const sweep = offX + (boardPx) * t;
           ctx.beginPath();
-          ctx.moveTo(x0, y);
+          ctx.moveTo(offX, y);
           ctx.lineTo(sweep, y);
           ctx.stroke();
         } else {
           const x = offX + e.c * cell + cell / 2;
-          const y0 = offY, y1 = offY + boardPx;
-          const sweep = y0 + (y1 - y0) * t;
+          const sweep = offY + (boardPx) * t;
           ctx.beginPath();
-          ctx.moveTo(x, y0);
+          ctx.moveTo(x, offY);
           ctx.lineTo(x, sweep);
           ctx.stroke();
         }
@@ -898,7 +881,6 @@
       ctx.restore();
     }
 
-    // particles
     for (const p of particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.max);
       ctx.fillStyle = p.color;
@@ -1015,6 +997,7 @@
     ended = false;
     started = true;
     particles = [];
+    effects = [];
     ovStats.innerHTML = "";
     overlay.classList.add("hidden");
     updateHud();
