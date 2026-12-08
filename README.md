@@ -18,6 +18,7 @@ Play it live: <https://smartmediagr.github.io/PuzzleGame/>
   - Match **5 in a line** → a *bomb* that clears a 3×3 area
   - Specials chain-react when one triggers another
 - Subtle WebAudio sound effects (pops, whoosh, fanfare) + mute toggle (state saved)
+- Personal best score saved locally (localStorage) + idle hint after a few seconds
 - High-quality gem icons (Twemoji, CC BY 4.0, plus a hand-drawn gold-bars icon)
 
 ## Requirements
@@ -50,7 +51,8 @@ Or just double-click `index.html` — icons load via relative paths, so it works
 
 ```
 .
-├── index.html              # the whole game (HTML/CSS/JS)
+├── index.html              # page shell (HTML/CSS) + loads game.js
+├── game.js                 # game logic (deferred)
 └── assets/icons/           # gem SVG icons
     ├── diamond.svg
     ├── gold-bars.svg
