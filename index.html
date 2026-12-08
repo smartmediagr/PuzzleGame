@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
 <title>Gem Cascade</title>
+<link rel="icon" href="assets/icons/diamond.svg" type="image/svg+xml" />
 <style>
   :root{
     --bg1:#0b1020; --bg2:#131a33; --ink:#eef2ff; --muted:#8b96b8;
@@ -152,6 +153,7 @@
       <button class="btn" id="ovBtn">Play</button>
     </div>
   </div>
+</div>
 
 <script>
 (() => {
@@ -199,6 +201,7 @@
   let board = [];        // board[r][c] = tile | null
   let tiles = [];        // all live tiles (including ones fading out)
   let particles = [];
+  let effects = [];
   let score = 0;
   let movesLeft = MOVES_START;
   let selected = null;
@@ -346,7 +349,7 @@
   /* ---------------- tiles ---------------- */
 
   function newTile(type, r, c) {
-    const t = { id: uid++, type, r, c, x: 0, y: 0, tx: 0, ty: 0, scale: 1, alpha: 1, dying: false, dieT: 0, spawning: false };
+    const t = { id: uid++, type, r, c, x: 0, y: 0, tx: 0, ty: 0, scale: 1, alpha: 1, dying: false, dieT: 0, spawning: false, special: null };
     placeTile(t);
     t.x = t.tx; t.y = t.ty;
     return t;
@@ -356,6 +359,7 @@
     board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
     tiles = [];
     particles = [];
+    effects = [];
   }
 
   function spawnInitial() {
@@ -386,7 +390,7 @@
         const same = a && b && a.type === b.type;
         if (!same) {
           if (c - start >= MIN_MATCH) {
-            for (let k = start; k < c; k+)) if (board[r][k]) out.add(board[r][k]);
+            for (let k = start; k < c; k++) if (board[r][k]) out.add(board[r][k]);
           }
           start = c;
         }
@@ -409,6 +413,45 @@
     return out;
   }
 
+  function findMatchRuns() {
+    const runs = [];
+    for (let r = 0; r < ROWS; r++) {
+      let start = 0;
+      for (let c = 1; c <= COLS; c++) {
+        const a = c < COLS ? board[r][c] : null;
+        const prev = board[r][start];
+        const same = prev && a && prev.type === a.type;
+        if (!same) {
+          const len = c - start;
+          if (len >= MIN_MATCH) {
+            const tiles = [];
+            for (let k = start; k < c; k++) if (board[r][k]) tiles.push(board[r][k]);
+            if (tiles.length) runs.push({ tiles, orient: "H", len });
+          }
+          start = c;
+        }
+      }
+    }
+    for (let c = 0; c < COLS; c++) {
+      let start = 0;
+      for (let r = 1; r <= ROWS; r++) {
+        const a = r < ROWS ? board[r][c] : null;
+        const prev = board[start][c];
+        const same = prev && a && prev.type === a.type;
+        if (!same) {
+          const len = r - start;
+          if (len >= MIN_MATCH) {
+            const tiles = [];
+            for (let k = start; k < r; k++) if (board[k][c]) tiles.push(board[k][c]);
+            if (tiles.length) runs.push({ tiles, orient: "V", len });
+          }
+          start = r;
+        }
+      }
+    }
+    return runs;
+  }
+
   function typeGrid() {
     return board.map((row) => row.map((t) => (t ? t.type : -1)));
   }
@@ -417,7 +460,7 @@
     for (let r = 0; r < ROWS; r++) {
       let run = 1;
       for (let c = 1; c <= COLS; c++) {
-        const same = c < COLS && g[r][c] === g[r][c - 1] ||  g[r][c] !== -1;
+        const same = c < COLS && g[r][c] === g[r][c - 1] && g[r][c] !== -1;
         if (same) run++;
         else { if (run >= MIN_MATCH) return true; run = 1; }
       }
@@ -481,7 +524,10 @@
     placeTile(a); placeTile(b);
     await wait(165);
 
-    if (!findMatches().size) {
+    const specialInvolved = !!(a.special || b.special);
+    const hasMatch = findMatches().size > 0;
+
+    if (!specialInvolved && !hasMatch) {
       swapCells(a, b);
       placeTile(a); placeTile(b);
       await wait(165);
@@ -491,7 +537,10 @@
 
     movesLeft--;
     updateHud();
-    await resolve(1);
+    const activated = [];
+    if (a.special) activated.push(a);
+    if (b.special) activated.push(b);
+    await resolve(1, { activated });
     if (!hasPossibleMove()) await reshuffle();
 
     busy = false;
@@ -506,16 +555,73 @@
     b.r = ar; b.c = ac;
   }
 
-  async function resolve(combo) {
+  async function resolve(combo, opts) {
+    opts = opts || {};
+    const activatedIn = opts.activated || [];
     const matches = findMatches();
-    if (!matches.size) return;
+    if (!matches.size && !activatedIn.length) return;
 
-    const gained = matches.size * 60 * combo;
+    // collect cleared tiles, activating any specials (with chaining)
+    const cleared = new Set(matches);
+    const queue = [...activatedIn];
+    for (const t of matches) if (t.special) queue.push(t);
+    const processed = new Set();
+    while (queue.length) {
+      const sp = queue.shift();
+      if (!sp || processed.has(sp)) continue;
+      processed.add(sp);
+      cleared.add(sp);
+      let effect = [];
+      if (sp.special === "H") for (let c = 0; c < COLS; c++) if (board[sp.r][c]) effect.push(board[sp.r][c]);
+      else if (sp.special === "V") for (let r = 0; r < ROWS; r++) if (board[r][sp.c]) effect.push(board[r][sp.c]);
+      else if (sp.special === "B") for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = sp.r + dr, cc = sp.c + dc; if (inBounds(rr, cc) && board[rr][cc]) effect.push(board[rr][cc]); }
+      for (const t of effect) {
+        cleared.add(t);
+        if (t.special && !processed.has(t)) queue.push(t);
+      }
+      if (sp.special === "H") effects.push({ type: "line", orient: "H", r: sp.r, t0: performance.now(), dur: 420, color: GEMS[sp.type].a });
+      else if (sp.special === "V") effects.push({ type: "line", orient: "V", c: sp.c, t0: performance.now(), dur: 420, color: GEMS[sp.type].a });
+      else if (sp.special === "B") effects.push({ type: "bomb", x: sp.x, y: sp.y, t0: performance.now(), dur: 520 });
+    }
+
+    // special creation from normal matches (4 in a line -> line-clearer, 5+ -> bomb)
+    const runs = findMatchRuns();
+    const tileRunCount = new Map();
+    for (const run of runs) for (const t of run.tiles) tileRunCount.set(t, (tileRunCount.get(t) || 0) + 1);
+    const assign = new Map();
+    const claimed = new Set();
+    const sortedRuns = [...runs].sort((a, b) => b.len - a.len);
+    for (const run of sortedRuns) {
+      if (run.len < 4) continue;
+      let candidate = null;
+      for (const t of run.tiles) {
+        if (tileRunCount.get(t) > 1 && !claimed.has(t) && !t.special) { candidate = t; break; }
+      }
+      if (!candidate) {
+        const mid = run.tiles[Math.floor(run.tiles.length / 2)];
+        if (!claimed.has(mid) && !mid.special) candidate = mid;
+        else candidate = run.tiles.find((t) => !claimed.has(t) && !t.special);
+      }
+      if (!candidate) candidate = run.tiles[Math.floor(run.tiles.length / 2)];
+      if (!candidate || claimed.has(candidate)) continue;
+      let type;
+      if (tileRunCount.get(candidate) > 1) type = "B";
+      else if (run.len >= 5) type = "B";
+      else type = run.orient === "H" ? "H" : "V";
+      assign.set(candidate, type);
+      claimed.add(candidate);
+    }
+    for (const [tile, type] of assign) {
+      cleared.delete(tile);
+      tile.special = type;
+    }
+
+    const gained = cleared.size * 60 * combo;
     score += gained;
     updateHud();
 
-    playClearPops(matches.size, combo);
-    for (const t of matches) {
+    playClearPops(cleared.size, combo);
+    for (const t of cleared) {
       board[t.r][t.c] = null;
       t.dying = true;
       t.dieT = 0;
@@ -523,7 +629,7 @@
     }
     if (combo > 1) flashBanner("Cascade x" + combo + "  +" + gained);
 
-    await wait(180);
+    await wait(200);
     tiles = tiles.filter((t) => !t.dying);
 
     // gravity + refill
@@ -541,6 +647,7 @@
       let above = 0;
       for (let r = write; r >= 0; r--) {
         const t = newTile(randType(), r, c);
+        t.special = null;
         t.x = t.tx;
         t.y = offY - cell * (0.8 + above);
         t.spawning = true;
@@ -551,7 +658,7 @@
       }
     }
 
-    await wait(300);
+    await wait(320);
     if (findMatches().size) await resolve(combo + 1);
   }
 
@@ -709,6 +816,85 @@
         ctx.arc(t.x, t.y, size * 0.42, 0, Math.PI * 2);
         ctx.fill();
       }
+
+      // special-gem overlay
+      if (t.special === "H" || t.special === "V") {
+        ctx.strokeStyle = "rgba(255,255,255,0.9)";
+        ctx.lineWidth = 2.2;
+        ctx.shadowColor = "#ffffff";
+        ctx.shadowBlur = 10;
+        if (t.special === "H") {
+          for (let i = -1; i <= 1; i++) {
+            const yy = t.y + i * size * 0.22;
+            ctx.beginPath();
+            ctx.moveTo(t.x - size / 2, yy);
+            ctx.lineTo(t.x + size / 2, yy);
+            ctx.stroke();
+          }
+        } else {
+          for (let i = -1; i <= 1; i++) {
+            const xx = t.x + i * size * 0.22;
+            ctx.beginPath();
+            ctx.moveTo(xx, t.y - size / 2);
+            ctx.lineTo(xx, t.y + size / 2);
+            ctx.stroke();
+          }
+        }
+        ctx.shadowBlur = 0;
+      } else if (t.special === "B") {
+        const gg = ctx.createRadialGradient(t.x, t.y, 0, t.x, t.y, size * 0.5);
+        gg.addColorStop(0, "rgba(255,210,90,0.95)");
+        gg.addColorStop(1, "rgba(255,90,40,0)");
+        ctx.fillStyle = gg;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, size * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.beginPath();
+        ctx.arc(t.x + size * 0.16, t.y - size * 0.34, size * 0.09, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // effects
+    for (const e of effects) {
+      const t = Math.min(1, (performance.now() - e.t0) / e.dur);
+      ctx.save();
+      ctx.globalAlpha = 1 - t;
+      if (e.type === "line") {
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 6;
+        ctx.shadowColor = e.color;
+        ctx.shadowBlur = 20;
+        if (e.orient === "H") {
+          const y = offY + e.r * cell + cell / 2;
+          const x0 = offX, x1 = offX + boardPx;
+          const sweep = x0 + (x1 - x0) * t;
+          ctx.beginPath();
+          ctx.moveTo(x0, y);
+          ctx.lineTo(sweep, y);
+          ctx.stroke();
+        } else {
+          const x = offX + e.c * cell + cell / 2;
+          const y0 = offY, y1 = offY + boardPx;
+          const sweep = y0 + (y1 - y0) * t;
+          ctx.beginPath();
+          ctx.moveTo(x, y0);
+          ctx.lineTo(x, sweep);
+          ctx.stroke();
+        }
+      } else if (e.type === "bomb") {
+        const r = cell * (0.5 + t * 2.6);
+        const gg = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r);
+        gg.addColorStop(0, "rgba(255,220,120,0.9)");
+        gg.addColorStop(0.5, "rgba(255,120,60,0.5)");
+        gg.addColorStop(1, "rgba(255,60,60,0)");
+        ctx.fillStyle = gg;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -748,6 +934,9 @@
       p.vx *= 1 - dt * 1.6;
       p.life -= dt;
       if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = effects.length - 1; i >= 0; i--) {
+      if ((performance.now() - effects[i].t0) / effects[i].dur >= 1) effects.splice(i, 1);
     }
 
     draw();
